@@ -1,6 +1,7 @@
 package com.megansportfolio.budgettracker.budgetEntry;
 
-import com.megansportfolio.budgettracker.budget.Budget;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.megansportfolio.budgettracker.budget.BudgetDao;
 import com.megansportfolio.budgettracker.budget.BudgetService;
 import com.megansportfolio.budgettracker.budget.Month;
 import com.megansportfolio.budgettracker.budgetItem.BudgetItem;
@@ -12,18 +13,26 @@ import com.megansportfolio.budgettracker.budgetItemUpdate.BudgetItemUpdateServic
 import com.megansportfolio.budgettracker.sharedUser.SharedUserService;
 import com.megansportfolio.budgettracker.user.User;
 import com.megansportfolio.budgettracker.user.UserDao;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.*;
 
+import java.io.IOException;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 @Service
 public class BudgetEntryService {
+
+    Logger logger = LoggerFactory.getLogger(BudgetEntryService.class);
+    private static final String SQS_QUEUE_URL = "https://sqs.us-west-1.amazonaws.com/998648443381/financefriend-budgetitems-local";
 
     @Autowired
     private BudgetEntryDao budgetEntryDao;
@@ -39,6 +48,15 @@ public class BudgetEntryService {
 
     @Autowired
     private SharedUserService sharedUserService;
+
+    @Autowired
+    private BudgetDao budgetDao;
+
+    @Autowired
+    private SqsClient sqsClient;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     public void createBudgetEntry(String loggedInUserEmailAddress, BudgetEntry budgetEntry){
         BudgetItem budgetItem = budgetItemDao.getOne(budgetEntry.getBudgetItem().getId());
@@ -75,6 +93,64 @@ public class BudgetEntryService {
         List<BudgetEntry> recurringAnnualEntries = createRecurringEntries(annualBudgetItems, month, year);
 
         budgetEntryDao.saveAll(recurringAnnualEntries);
+    }
+
+    @Scheduled(cron = "0 0 12 * * *")
+    public void pollSQSForBudgetEntries(){
+        try{
+            ReceiveMessageRequest receiveMessageRequest = ReceiveMessageRequest.builder()
+                    .maxNumberOfMessages(10)
+                    .queueUrl(SQS_QUEUE_URL)
+                    .build();
+            ReceiveMessageResponse receiveMessageResponse = sqsClient.receiveMessage(receiveMessageRequest);
+            if(!receiveMessageResponse.sdkHttpResponse().isSuccessful()){
+                throw new RuntimeException("Tried to fetch SQS messages, AWS responded with status " +
+                        receiveMessageResponse.sdkHttpResponse().statusCode());
+            }
+            List<Message> messages = receiveMessageResponse.messages();
+            messages.forEach(x -> {
+                try {
+                    /**
+                     * {
+                     *   "amount": 10.00,
+                     *   "notes": "video games",
+                     *   "transientBudgetItemId": 1
+                     *
+                     * }
+                     */
+                    BudgetEntry budgetEntry = objectMapper.readValue(x.body(), BudgetEntry.class);
+                    BudgetItem budgetItem = budgetItemDao.getOne(budgetEntry.getTransientBudgetItemId());
+                    budgetEntry.setBudgetItem(budgetItem);
+                    LocalDate now = LocalDate.now();
+                    budgetEntry.setMonth(Month.valueOfMonthNumber(now.getMonthValue()));
+                    budgetEntry.setYear(now.getYear());
+                    budgetEntryDao.save(budgetEntry);
+                    try{
+                        DeleteMessageRequest deleteMessageRequest = DeleteMessageRequest.builder()
+                                .receiptHandle(x.receiptHandle())
+                                .queueUrl(SQS_QUEUE_URL)
+                                .build();
+                        DeleteMessageResponse deleteMessageResponse = sqsClient.deleteMessage(deleteMessageRequest);
+                        if (!deleteMessageResponse.sdkHttpResponse().isSuccessful()){
+                            throw new RuntimeException("Tried to fetch SQS messages, AWS responded with status " +
+                                    deleteMessageResponse.sdkHttpResponse().statusCode());
+                        }
+                    }
+                    catch(Exception e){
+                        logger.error("Issue when deleting SQS message. Killing the app to prevent dupes", e);
+                        System.exit(1);
+                    }
+
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        }
+        catch (Exception e) {
+            logger.error("Error when attempting to receive or handle SQS messages. Killing the app for visibility", e);
+            System.exit(1);
+        }
+
     }
 
     private List<BudgetEntry> createRecurringEntries(List<BudgetItem> budgetItemsOfType, int month, int year){

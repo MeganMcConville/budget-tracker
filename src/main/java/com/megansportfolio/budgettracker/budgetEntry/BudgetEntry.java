@@ -35,6 +35,9 @@ public class BudgetEntry {
     @Transient
     private int monthNumber;
 
+    @Transient
+    private long transientBudgetItemId;
+
     public long getId() {
         return this.id;
     }
@@ -90,5 +93,13 @@ public class BudgetEntry {
 
     public void setMonthNumber(int monthNumber) {
         this.monthNumber = monthNumber;
+    }
+
+    public long getTransientBudgetItemId() {
+        return transientBudgetItemId;
+    }
+
+    public void setTransientBudgetItemId(long transientBudgetItemId) {
+        this.transientBudgetItemId = transientBudgetItemId;
     }
 }

@@ -5,6 +5,8 @@ import freemarker.template.Version;
 import org.apache.commons.validator.routines.EmailValidator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
 
 import java.util.Locale;
 
@@ -30,4 +32,8 @@ public class BudgetTrackerConfig {
         return configuration;
     }
 
+    @Bean
+    public SqsClient sqsClient(){
+        return SqsClient.builder().region(Region.US_WEST_1).build();
+    }
 }
